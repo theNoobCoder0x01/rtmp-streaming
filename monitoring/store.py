@@ -142,14 +142,6 @@ class MonitoringStore:
             if row:
                 self._end(conn, row, now, reason, False, now)
 
-    def end_browser(self, browser_key, now=None):
-        now = time.time() if now is None else now
-        with self.connection(write=True) as conn:
-            rows = conn.execute("SELECT * FROM sessions WHERE role='hls_viewer' AND ended_at IS NULL AND connection_key LIKE ?",
-                                (browser_key + ":%",)).fetchall()
-            for row in rows:
-                self._end(conn, row, now, "login_ended", False, now)
-
     def reconcile(self, clients, now=None, grace=6):
         now = time.time() if now is None else now
         seen = {(client["role"], client["connection_key"]) for client in clients}

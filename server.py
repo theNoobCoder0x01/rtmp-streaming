@@ -14,27 +14,26 @@ from starlette.concurrency import run_in_threadpool
 
 from monitoring.api import install_routes
 from monitoring.service import MonitoringService, parse_stats
-from viewer_auth import COOKIE_NAME, ViewerAuth
+from public_viewer import PublicViewer
 
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 monitoring = MonitoringService(os.environ.get('MONITOR_DB_PATH', '/var/lib/stream-monitor/monitoring.sqlite3'))
-viewer_auth = ViewerAuth()
-viewer_auth.on_session_end = monitoring.end_browser
+public_viewer = PublicViewer()
 
 
-async def observe_hls(request, file_path, session):
+async def observe_hls(request, file_path, browser_id):
     if request.client:
         try:
-            await run_in_threadpool(monitoring.hls_request, request.cookies.get(COOKIE_NAME),
-                                    session.username, request.client.host, file_path)
+            await run_in_threadpool(monitoring.hls_request, browser_id,
+                                    request.client.host, file_path)
         except (ValueError, OSError):
             logger.warning('Unable to record browser viewing observation', exc_info=True)
 
 
-viewer_auth.on_hls_request = observe_hls
+public_viewer.on_hls_request = observe_hls
 
 
 @dataclass
@@ -109,11 +108,6 @@ class StreamManager:
     async def broadcast_updates(self):
         for client in self.connected_clients[:]:
             try:
-                if not viewer_auth.is_authenticated(client.cookies.get(COOKIE_NAME)):
-                    await client.close(code=1008)
-                    if client in self.connected_clients:
-                        self.connected_clients.remove(client)
-                    continue
                 await client.send_json(self.update_data())
             except Exception:
                 if client in self.connected_clients:
@@ -144,17 +138,15 @@ async def shutdown_event():
 
 @app.websocket('/ws')
 async def websocket_endpoint(websocket: WebSocket):
-    token = websocket.cookies.get(COOKIE_NAME)
     origin = websocket.headers.get('origin')
     scheme = 'https' if websocket.url.scheme == 'wss' else 'http'
-    if (not viewer_auth.is_authenticated(token)
-            or (origin and origin != '{}://{}'.format(scheme, websocket.headers['host']))):
+    if origin and origin != '{}://{}'.format(scheme, websocket.headers['host']):
         await websocket.close(code=1008)
         return
     await websocket.accept()
     stream_manager.connected_clients.append(websocket)
     try:
-        while viewer_auth.is_authenticated(token):
+        while True:
             try:
                 message = await asyncio.wait_for(websocket.receive_text(), timeout=1)
                 try:
@@ -164,7 +156,6 @@ async def websocket_endpoint(websocket: WebSocket):
                     pass
             except asyncio.TimeoutError:
                 pass
-        await websocket.close(code=1008)
     except Exception:
         pass
     finally:
@@ -186,7 +177,7 @@ async def debug_rtmp_stats():
 
 
 install_routes(app, monitoring)
-viewer_auth.install(app)
+public_viewer.install(app)
 
 if __name__ == '__main__':
     import uvicorn

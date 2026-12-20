@@ -1,112 +1,56 @@
 # rtmp-streaming
-Streaming to a local network from OBS using NGINX-RTMP, with a password for
-browser viewers:
+Streaming to a local network from OBS using NGINX-RTMP. No viewer or publisher
+credentials are required.
 
-- **Streaming (OBS):** use the existing stream name as the stream key (for example `test`). No publishing password is required.
-- **Watching (browser):** the player pages, HLS video, dashboard, API and
-  WebSocket on port `8080` all ask for a username and password.
-- **Watching (direct RTMP):** playback on port `1935` remains enabled without authentication.
-
-Passwords are **not** stored in the image. The container reads them from
-environment variables when it starts, so the same image works on any server.
+- **Streaming (OBS):** use the existing stream name as the stream key (for example `test`).
+- **Watching (browser):** player pages, HLS video, dashboard, API, CSV exports
+  and WebSocket updates on port `8080` are accessible without signing in.
+- **Watching (direct RTMP):** playback on port `1935` is unchanged.
 
 ## Setup
 
-1. Create your password file from the template and fill it in:
-   ```
-   cp stream.env.example stream.env
-   ```
-   ```
-   VIEWER_USER=viewer
-   VIEWER_PASSWORD=<viewer password>
-   ```
-   `stream.env` is git-ignored. Keep it private.
-
-2. Start it:
-   ```
+1. Start or rebuild the container:
+   ```sh
    docker compose up --build -d
    ```
-   If `stream.env` is missing or incomplete, the container stops with a
-   message saying what's missing. Browser access always requires the viewer login.
-
-3. In OBS, use `rtmp://<host-ip>:1935/live` as the server and
-   your existing stream name as the stream key (for example `test`, without a
-   `?pwd=...` suffix).
-
-4. Open `http://<host-ip>:8080/` (or `/m.html`, `/player.html`) and log in.
-
-## Viewer login and refresh
-
-The viewer login uses a sign-in form and an HttpOnly session cookie. Existing
-`VIEWER_USER`, `VIEWER_PASSWORD`, `VIEWER_PASSWORD_HASH` and mounted `.htpasswd`
-files continue to work. SHA-512 crypt, SHA-256 crypt and Apache apr1 hashes are
-supported.
-
-- Each successful sign-in admits one viewer page load.
-- Refreshing the browser, opening another viewer page or restoring a page with
-  Back/Forward requires signing in again. The old session is revoked on the
-  server; replaying its cookie cannot restore access.
-- HLS playlists/segments, API calls and live dashboard updates use that session
-  without extra login prompts. In-page controls such as **Refresh Data** do not
-  sign you out.
-- A session also expires after 12 hours or when the container restarts.
-- Tabs in the same browser share the session cookie: refreshing a viewer page
-  signs that browser session out, including its other open viewer tabs.
-
-Session state is held in the single Python process started by `start.sh`. Keep
-one API worker per container; multiple workers/replicas would need a shared
-session store.
-
-After updating the source, rebuild once with `docker compose up --build -d`.
-
-To change a password, edit `stream.env` and run `docker compose up -d` again.
-No rebuild needed.
+   No password file, `stream.env`, or credential environment variables are needed.
+   Existing credential files can be left in place; they are no longer used.
+2. In OBS, use `rtmp://<host-ip>:1935/live` as the server and your existing
+   stream name as the stream key (for example `test`).
+3. Open `http://<host-ip>:8080/` (fixed stream), `/player.html` (stream
+   selection) or `/m.html` (monitoring dashboard). Refreshing or navigating to
+   another page does not require login.
 
 Stop the service with:
 
-```
+```sh
 docker compose down
 ```
 
-## Variables
-
-| Variable | Required | Meaning |
-|---|---|---|
-| `VIEWER_PASSWORD` | yes* | Browser password. Hashed when the container starts. |
-| `VIEWER_PASSWORD_HASH` | yes* | Use instead of `VIEWER_PASSWORD` to avoid keeping the plain password on the server (create with `openssl passwd -6`). |
-| `VIEWER_USER` | no | Browser username, default `viewer`. |
-
-\* Set one of the two.
-
-Alternative to env vars: run `./make-secrets.sh viewer` to create a `secrets/`
-folder and mount it at `/etc/nginx/secrets` instead.
-
 ## Ports
 
-- `1935`: RTMP publishing and direct playback, without authentication
-- `8080`: web pages, HLS, dashboard, `/api` and `/ws`, all behind the login
+- `1935`: RTMP publishing and direct playback.
+- `8080`: public web pages, HLS, dashboard, `/api` and `/ws`.
 
-The API server listens on `127.0.0.1:8000` inside the container only. The
-dashboard reaches it through nginx on `8080`, so it is protected by the same
-login.
+The Python API listens on `127.0.0.1:8000` inside the container. Nginx serves
+media through internal locations while Python records anonymous viewing
+activity. Stream monitoring uses a separate loopback-only statistics and RTMP
+notification listener on port `8090`; neither internal port is published.
 
-Nginx serves media files through internal locations after the Python session
-check. Stream monitoring uses a separate loopback-only statistics listener on
-port `8090`; that port is not published by Docker Compose.
+Direct playback: `rtmp://<host-ip>:1935/live/<name>`.
 
-Direct playback at `rtmp://<host-ip>:1935/live/<name>` does not use the browser
-login. Anyone who can reach port `1935` can publish or watch via RTMP.
-
-> Plain HTTP sends viewer passwords unencrypted. Use this setup on a trusted
-> network. Add HTTPS for browser access and restrict RTMP access before exposing
-> the service to the internet.
+> Anyone who can reach the exposed ports can watch or publish streams and
+> access the dashboard, connection history (including LAN IPs and historical
+> account names), reports and CSV exports. Use this configuration only on a
+> trusted network unless you intentionally want to expose all of that data.
 
 ## LAN monitoring, history and reports
 
-The `feature/lan-monitoring` branch builds on the viewer login and stable player
-dropdown. The implementation plan is in [docs/monitoring-plan.md](docs/monitoring-plan.md).
+The monitoring features and stable player dropdown remain available without a
+login. The original implementation plan is in
+[docs/monitoring-plan.md](docs/monitoring-plan.md).
 
-Open `http://<host-ip>:8080/m.html` and sign in with the existing viewer account.
+Open `http://<host-ip>:8080/m.html`.
 The dashboard has three views:
 
 - **Live overview:** broadcasters, browser/direct-RTMP viewers, distinct LAN IPs,
@@ -118,17 +62,17 @@ The dashboard has three views:
   connection time, peak concurrency, and breakdowns by role, stream and IP. The
   stream/IP breakdowns show the top 100; CSV export includes all matching sessions.
 
-These views switch in-page. Refreshing the entire browser still requires signing
-in again. Dashboard access is protected by the same viewer login; it does not
-itself count as watching video. There are no separate administrator accounts.
+These views switch in-page. Refreshing the browser is unrestricted. Visiting the
+dashboard does not itself count as watching video.
 
 ### What is recorded
 
-Each session records role, application/stream, Nginx-observed LAN IP, viewer
-username where applicable, UTC start/last-seen/end times and observation source.
-The browser displays times in its local timezone. CSV timestamps are UTC ISO 8601.
-Multiple sessions may share one IP; IP counts identify endpoints, not people.
-No raw viewer session tokens are stored in SQLite.
+Each session records role, application/stream, Nginx-observed LAN IP, UTC
+start/last-seen/end times and observation source. Existing account names remain
+in historical records; new HLS sessions have no username. The database and CSV
+schema are unchanged. The browser displays times in its local timezone. CSV
+timestamps are UTC ISO 8601. Multiple sessions may share one IP; IP counts
+identify endpoints, not people. Anonymous browser IDs are hashed in SQLite.
 
 RTMP publish/play callbacks record connection boundaries. Polling every two
 seconds recovers missed callbacks and confirms missing clients over a six-second
@@ -138,11 +82,16 @@ Only a publisher makes a stream active; viewers waiting for a publisher do not.
 HLS is a sequence of HTTP requests, so it has no reliable TCP-style disconnect
 event. Existing media requests establish/touch a browser session; missing files
 do not count. Thirty seconds without media activity ends the session at its last
-persisted observation. Touches are throttled to five seconds. Refresh/logout
-revokes associated viewing sessions through a bounded queue drained within the
-monitoring cycle. Media observations use that queue too, so database writes do not
-hold up media responses. Inferred durations show **≈**, and events include the reason/estimation flag.
-Pause, buffering and abrupt network loss can affect inferred browser durations.
+persisted observation. Touches are throttled to five seconds. Browser pages set
+an optional anonymous tracking cookie so refresh/navigation does not split an
+active viewing session and different browsers on the same IP can be distinguished.
+Clients that do not accept cookies (including direct HLS players) are grouped
+by IP and stream and can access every resource. The cookie never controls access.
+Media observations use a bounded queue drained within the monitoring cycle, so
+database writes do not hold up media responses. Inferred durations show **≈**,
+and events include the reason/estimation flag. Pause, buffering, closing the
+page and abrupt network loss can affect inferred browser durations; inactivity
+now determines browser session endings rather than refresh/logout.
 
 Monitor restarts close old database sessions at their last observation with the
 `monitor_restart` reason. History begins when monitoring is deployed. Connections
@@ -168,7 +117,7 @@ original TCP source address that the network has discarded. Verify two real LAN
 devices appear with distinct expected addresses on the target host before relying
 on per-IP reports. Do not trust arbitrary client-supplied forwarded-IP headers.
 
-On the deployment host, check out `feature/lan-monitoring`, keep `stream.env`, then:
+On the deployment host, check out the updated code, then:
 
 ```sh
 docker compose build
@@ -199,7 +148,7 @@ docker cp streaming:/var/lib/stream-monitor/monitoring-backup.sqlite3 ./monitori
 ### API and checks
 
 `/api/monitoring/dashboard`, `/sessions`, `/events`, `/reports` and `/sessions.csv`
-are under the `/api/monitoring` prefix and require viewer authentication. History
+are public under the `/api/monitoring` prefix. History
 and report filters are `start`/`end` (ISO 8601 with UTC offset), `stream`, `ip` and
 `role` (`publisher`, `rtmp_viewer`, `hls_viewer`). Sessions additionally accept
 `status=active|ended`. Paginated endpoints accept `limit` (1–200) and `offset`.

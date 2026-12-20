@@ -6,8 +6,6 @@ services:
     ports:
       - "1935:1935"
       - "8080:8080"
-    env_file:
-      - stream.env   # passwords; copy stream.env.example and fill it in
     environment:
       MONITOR_DB_PATH: /var/lib/stream-monitor/monitoring.sqlite3
     volumes:

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from monitoring.api import session_csv
-from monitoring.service import MonitoringService, browser_key, connection_key, parse_stats
+from monitoring.service import MonitoringService, connection_key, parse_stats
 from monitoring.store import MonitoringStore
 
 
@@ -55,7 +55,7 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(live["counts"]["publisher"], 2)
         self.assertEqual(live["unique_ips"], 1)
 
-    def test_callback_retains_nginx_ip_and_does_not_store_auth_tokens(self):
+    def test_callback_retains_nginx_ip_and_hides_internal_connection_key(self):
         fields = {"app": "live", "name": "test", "clientid": "9", "addr": "192.168.1.55"}
         self.service.callback("publish", fields, now=100)
         self.service.callback("publish_done", fields, now=120)
@@ -102,11 +102,11 @@ class MonitoringTests(unittest.TestCase):
         root.mkdir()
         (root / "test.m3u8").write_text("#EXTM3U")
         (root / "test-1.ts").write_bytes(b"segment")
-        token = "private-auth-token"
-        self.service.hls_request(token, "viewer", "192.168.1.70", "hls/missing.m3u8", now=100)
+        token = "anonymous-browser-id"
+        self.service.hls_request(token, "192.168.1.70", "hls/missing.m3u8", now=100)
         self.assertEqual(self.store.live(now=101)["counts"]["hls_viewer"], 0)
-        self.service.hls_request(token, "viewer", "192.168.1.70", "hls/test.m3u8", now=100)
-        self.service.hls_request(token, "viewer", "192.168.1.70", "hls/test-1.ts", now=106)
+        self.service.hls_request(token, "192.168.1.70", "hls/test.m3u8", now=100)
+        self.service.hls_request(token, "192.168.1.70", "hls/test-1.ts", now=106)
         self.service.maintain(now=106)
         self.assertEqual(self.store.live(now=110)["counts"]["hls_viewer"], 1)
         self.store.expire_hls(now=135)
@@ -117,17 +117,6 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(row["end_reason"], "media_inactivity")
         with closing(sqlite3.connect(self.path)) as conn:
             self.assertNotIn(token, str(conn.execute("SELECT * FROM sessions").fetchall()))
-
-    def test_logout_ends_browser_sessions(self):
-        item = client(role="hls_viewer")
-        item["connection_key"] = browser_key("secret") + ":stream"
-        self.store.start(item, source="hls_request", now=100)
-        with patch("monitoring.service.time.time", return_value=120):
-            self.service.end_browser("secret")
-        self.service.maintain(now=120)
-        row = self.store.sessions({"start": 0, "end": 200}, now=200)["items"][0]
-        self.assertEqual(row["end_reason"], "login_ended")
-        self.assertEqual(row["ended_at"], 120)
 
     def test_reports_clip_durations_and_compute_peak_from_intervals(self):
         first, second, third = client("1"), client("2", "rtmp_viewer"), client("3", "hls_viewer")
@@ -201,21 +190,21 @@ class MonitoringTests(unittest.TestCase):
             list(workers.map(lambda _: self.store.end(item["role"], item["connection_key"], now=120), range(16)))
         self.assertEqual(self.store.events({"start": 0, "end": 200}, now=200)["total"], 2)
 
-    def test_media_writes_are_queued_and_logout_cannot_reopen_a_viewer(self):
+    def test_media_writes_are_queued_and_cookie_free_viewers_can_reconnect(self):
         directory = Path(self.temp.name) / "hls"
         directory.mkdir()
         (directory / "test.m3u8").write_text("#EXTM3U")
-        self.service.hls_request("secret", "viewer", "192.168.1.20", "hls/test.m3u8", now=100)
+        self.service.hls_request(None, "192.168.1.20", "hls/test.m3u8", now=100)
         self.assertEqual(self.store.live(now=100)["total_connections"], 0)
-        with patch("monitoring.service.time.time", return_value=120):
-            self.service.end_browser("secret")
-        self.service.hls_request("secret", "viewer", "192.168.1.20", "hls/test.m3u8", now=125)
-        self.service.maintain(now=125)
-        self.assertEqual(self.store.live(now=125)["total_connections"], 0)
+        self.service.maintain(now=100)
+        self.assertEqual(self.store.live(now=100)["total_connections"], 1)
+        self.service.maintain(now=130)
+        self.assertEqual(self.store.live(now=130)["total_connections"], 0)
+        self.service.hls_request(None, "192.168.1.20", "hls/test.m3u8", now=140)
+        self.service.maintain(now=140)
+        self.assertEqual(self.store.live(now=140)["total_connections"], 1)
         rows = self.store.sessions({"start": 0, "end": 200}, now=200)["items"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["started_at"], 100)
-        self.assertEqual(rows[0]["ended_at"], 120)
+        self.assertEqual(len(rows), 2)
 
     def test_stats_outage_does_not_count_toward_missing_client_grace(self):
         self.service.observe(parse_stats(ET.fromstring(XML)), now=100)

@@ -176,3 +176,10 @@ test('a changed source reloads only the selected stream', () => {
     assert.equal(app.select.value, 'first');
     assert.deepEqual(app.sources, ['/hls/first.m3u8', '/hls/renamed.m3u8']);
 });
+
+test('stream metadata is escaped before rendering in the public player', () => {
+    const app = createPlayer();
+    app.update([stream('first', { name: '<img src=x onerror=alert(1)>' })]);
+    assert.match(app.info.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.doesNotMatch(app.info.innerHTML, /<img/);
+});

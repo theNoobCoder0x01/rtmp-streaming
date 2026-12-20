@@ -2,7 +2,9 @@
 
 Implemented on `feature/lan-monitoring`, based on `add-password-auth` at `c84e9fe`.
 
-## Passed
+## Original implementation checks (before public access)
+
+### Passed
 
 - 58 Python tests: session/event persistence, duplicate/concurrent callbacks,
   reconnects, IP identity, HLS inactivity/logout/queued writes, restart recovery,
@@ -42,3 +44,17 @@ account/IP does not identify individual people. Short connections entirely insid
 a monitoring outage cannot be reconstructed. Network NAT/proxies can mask source
 IPs. Report durations/peak counts include inferred session intervals where
 applicable; RTMP bandwidth excludes HLS HTTP egress.
+
+## Public-access update
+
+- 42 Python tests pass, including anonymous access to every player page, media
+  routes, statistics, WebSocket updates, dashboard history/report/CSV API,
+  credential-free startup, and isolated callback routes.
+- Viewer tracking continues with optional anonymous browser IDs or an IP fallback.
+  Refresh/navigation preserves the browser ID, and inactivity ends media sessions.
+- All 12 Node tests pass (including safe rendering of public stream metadata); Docker Compose configuration validates
+  without an environment file.
+- Python tests ran against cached compatible libraries (Python 3.12,
+  FastAPI 0.136.1, aiohttp 3.14.3, httpx 0.28.1, Starlette 0.52.1), not the
+  container's pinned aiohttp version. Docker's daemon was unavailable; the
+  actual container build, native Nginx and OBS playback still need deployment checks.

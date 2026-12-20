@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from passlib.hash import sha512_crypt
 
 import server
 from monitoring.store import MonitoringStore
+from public_viewer import COOKIE_NAME
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,51 +26,37 @@ class AddressedApp:
 
 
 class MonitoringAPITests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.password_hash = sha512_crypt.hash("monitor-test-password")
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="monitor-api-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         for page in ROOT.glob("*.html"):
             (self.root / page.name).write_text(page.read_text())
-        (self.root / ".htpasswd").write_text("viewer:" + self.password_hash + "\n")
         self.store = MonitoringStore(self.root / "data.sqlite3")
         self.store.initialize()
         monitor_patch = patch.multiple(server.monitoring, store=self.store, enabled=True, hls_root=self.root,
                                        last_success=None, last_error=None, storage_error=None,
-                                       streams=[], hls_touches={}, revoked_browsers={}, pending_activity=queue.Queue())
-        auth_patch = patch.multiple(server.viewer_auth, html_root=self.root,
-                                    password_file=str(self.root / ".htpasswd"))
+                                       streams=[], hls_touches={}, pending_activity=queue.Queue())
+        viewer_patch = patch.object(server.public_viewer, "html_root", self.root)
         monitor_patch.start()
-        auth_patch.start()
+        viewer_patch.start()
         self.addCleanup(monitor_patch.stop)
-        self.addCleanup(auth_patch.stop)
-        server.viewer_auth.sessions.clear()
-        self.addCleanup(server.viewer_auth.sessions.clear)
+        self.addCleanup(viewer_patch.stop)
         self.lan = TestClient(AddressedApp("192.168.1.88"))
         self.private = TestClient(AddressedApp("127.0.0.1"))
         self.addCleanup(self.lan.close)
         self.addCleanup(self.private.close)
-
-    def sign_in(self, target="/m.html"):
-        response = self.lan.post("/auth/login", data={"username": "viewer", "password": "monitor-test-password", "return_to": target}, follow_redirects=False)
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual(self.lan.get(response.headers["location"]).status_code, 200)
 
     def notify(self, event="publish", **changes):
         body = {"app": "live", "name": "test", "clientid": "10", "addr": "192.168.1.22"}
         body.update(changes)
         return self.private.post("/internal/rtmp/" + event, data=body, headers={"x-internal-rtmp": "1"})
 
-    def test_monitoring_data_requires_viewer_login(self):
+    def test_monitoring_data_is_public(self):
         for path in ("dashboard", "sessions", "events", "reports", "sessions.csv"):
-            self.assertEqual(self.lan.get("/api/monitoring/" + path).status_code, 401)
+            self.assertEqual(self.lan.get("/api/monitoring/" + path).status_code, 200)
 
-    def test_private_callback_requires_loopback_and_marker_even_for_logged_in_user(self):
-        self.sign_in()
+    def test_private_callback_requires_loopback_and_marker(self):
         path = "/internal/rtmp/publish"
         self.assertEqual(self.lan.post(path, headers={"x-internal-rtmp": "1", "x-forwarded-for": "127.0.0.1"}).status_code, 404)
         self.assertEqual(self.private.post(path).status_code, 404)
@@ -80,7 +66,6 @@ class MonitoringAPITests(unittest.TestCase):
         self.assertEqual(rows["connections"][0]["ip_address"], "192.168.1.22")
 
     def test_callbacks_populate_events_reports_and_csv(self):
-        self.sign_in()
         self.notify()
         self.notify()
         self.notify("publish_done")
@@ -95,8 +80,9 @@ class MonitoringAPITests(unittest.TestCase):
         self.assertIn("192.168.1.22", export.text)
         self.assertIn("attachment", export.headers["content-disposition"])
 
-    def test_hls_tracks_actual_lan_ip_and_logout_not_forwarded_input(self):
-        self.sign_in("/player.html")
+    def test_hls_tracks_anonymous_browser_and_refresh_keeps_identity(self):
+        self.lan.get("/player.html")
+        browser_id = self.lan.cookies.get(COOKIE_NAME)
         directory = self.root / "hls"
         directory.mkdir()
         (directory / "test.m3u8").write_text("#EXTM3U")
@@ -104,18 +90,44 @@ class MonitoringAPITests(unittest.TestCase):
         live = self.lan.get("/api/monitoring/dashboard").json()
         self.assertEqual(live["counts"]["hls_viewer"], 1)
         self.assertEqual(live["connections"][0]["ip_address"], "192.168.1.88")
-        self.assertEqual(live["connections"][0]["username"], "viewer")
+        self.assertEqual(live["connections"][0]["username"], "")
         self.lan.get("/player.html")
+        self.assertEqual(self.lan.cookies.get(COOKIE_NAME), browser_id)
+        self.lan.get("/hls/test.m3u8")
         server.monitoring.maintain()
-        self.assertEqual(self.store.live()["counts"]["hls_viewer"], 0)
-        self.assertEqual(self.store.events()["items"][0]["reason"], "login_ended")
+        self.assertEqual(self.store.live()["counts"]["hls_viewer"], 1)
+        self.assertEqual(self.store.events()["total"], 1)
+
+    def test_direct_hls_clients_need_no_cookie_and_are_grouped_by_ip(self):
+        directory = self.root / "hls"
+        directory.mkdir()
+        (directory / "test.m3u8").write_text("#EXTM3U")
+        for _ in range(3):
+            self.assertEqual(self.lan.get("/hls/test.m3u8").status_code, 200)
+        self.assertFalse(self.lan.cookies)
+        live = self.lan.get("/api/monitoring/dashboard").json()
+        self.assertEqual(live["counts"]["hls_viewer"], 1)
+        self.assertEqual(live["connections"][0]["ip_address"], "192.168.1.88")
+
+    def test_separate_browsers_on_same_ip_have_distinct_tracking_ids(self):
+        directory = self.root / "hls"
+        directory.mkdir()
+        (directory / "test.m3u8").write_text("#EXTM3U")
+        other = TestClient(AddressedApp("192.168.1.88"))
+        self.addCleanup(other.close)
+        for client in (self.lan, other):
+            client.get("/player.html")
+            client.get("/hls/test.m3u8")
+        self.assertNotEqual(self.lan.cookies.get(COOKIE_NAME), other.cookies.get(COOKIE_NAME))
+        live = self.lan.get("/api/monitoring/dashboard").json()
+        self.assertEqual(live["counts"]["hls_viewer"], 2)
+        self.assertEqual(live["unique_ips"], 1)
 
     def test_dashboard_visit_does_not_count_as_video_viewer(self):
-        self.sign_in()
+        self.lan.get("/m.html")
         self.assertEqual(self.lan.get("/api/monitoring/dashboard").json()["total_connections"], 0)
 
     def test_bad_filters_and_unbounded_pages_are_rejected(self):
-        self.sign_in()
         for query in ("role=admin", "ip=bad", "limit=5000", "offset=-1", "start=2026-01-01T00:00:00", "start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z"):
             self.assertEqual(self.lan.get("/api/monitoring/sessions?" + query).status_code, 422)
 
@@ -124,7 +136,6 @@ class MonitoringAPITests(unittest.TestCase):
         self.assertEqual(self.store.live()["total_connections"], 0)
 
     def test_database_errors_return_a_useful_error_and_callback_still_succeeds(self):
-        self.sign_in()
         with patch.object(self.store, "live", side_effect=sqlite3.OperationalError("unavailable")):
             response = self.lan.get("/api/monitoring/dashboard")
             self.assertEqual(response.status_code, 503)

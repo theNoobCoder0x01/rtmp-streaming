@@ -133,6 +133,12 @@
             renderSelectedStream();
         }
 
+        function escapeHTML(value) {
+            return String(value).replace(/[&<>"']/g, char => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[char]);
+        }
+
         function renderSelectedStream() {
             const stream = activeStreams.find(stream => stream.id === selectedStreamId);
             const nextUrl = stream ? `/hls/${stream.name}.m3u8` : '';
@@ -156,8 +162,8 @@
             if (stream) {
                 document.getElementById('streamInfo').innerHTML = `
                     <h3>Stream Information</h3>
-                    <p>Name: ${stream.name}</p>
-                    <p>Quality: ${stream.quality}</p>
+                    <p>Name: ${escapeHTML(stream.name)}</p>
+                    <p>Quality: ${escapeHTML(stream.quality)}</p>
                     <p>Bandwidth In: ${stream.bandwidth_in.toFixed(2)} Mbps</p>
                     <p>Bandwidth Out: ${stream.bandwidth_out.toFixed(2)} Mbps</p>
                 `;

@@ -1,4 +1,4 @@
-"""Authenticated reports and loopback-only RTMP notifications."""
+"""Public reports and loopback-only RTMP notifications."""
 
 import csv
 from datetime import datetime, timezone
@@ -89,7 +89,7 @@ def install_routes(app, monitoring):
 
     @router.post("/internal/rtmp/{event}")
     async def notification(event: str, request: Request):
-        # ViewerAuth and Nginx both independently restrict this route.
+        # PublicViewer and Nginx both independently restrict this route.
         body = await request.body()
         if len(body) > 8192:
             return Response(status_code=200)

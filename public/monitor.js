@@ -74,7 +74,6 @@
     ];
     async function api(path, options = {}) {
         const response = await fetch(path, { cache: 'no-store', ...options });
-        if (response.status === 401) { location.reload(); throw new Error('Sign-in expired.'); }
         if (!response.ok) {
             let message = 'Unable to fetch monitoring data. Try refreshing.';
             try { const data = await response.json(); message = typeof data.detail === 'string' ? data.detail : 'Check your filters and try again.'; } catch (_) {}

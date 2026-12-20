@@ -21,8 +21,8 @@ def connection_key(role, application, stream, client_id):
     return hashlib.sha256(json.dumps([role, application, stream, str(client_id)]).encode()).hexdigest()
 
 
-def browser_key(token):
-    return hashlib.sha256(token.encode()).hexdigest()
+def browser_key(identity):
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def number(node, path, default=0):
@@ -84,7 +84,6 @@ class MonitoringService:
         self.dropped_events = 0
         self.pending_activity = queue.Queue(maxsize=10000)
         self.hls_touches = {}
-        self.revoked_browsers = {}
         self.touch_lock = threading.Lock()
         self.maintenance_lock = threading.Lock()
 
@@ -135,23 +134,16 @@ class MonitoringService:
     def failed_poll(self):
         self.last_error = "Nginx statistics are unavailable. Last-known connections may be stale."
 
-    def end_browser(self, token):
-        if self.enabled and token:
-            key, at = browser_key(token), time.time()
-            with self.touch_lock:
-                self.revoked_browsers[key] = at
-                self._enqueue("logout", key, at)
-
-    def _enqueue(self, kind, payload, at):
+    def _enqueue(self, payload, at):
         try:
-            self.pending_activity.put_nowait((kind, payload, at))
+            self.pending_activity.put_nowait((payload, at))
         except queue.Full:
             self.dropped_events += 1
             logger.warning("Monitoring activity queue is full; observation dropped")
 
     def maintain(self, now=None):
         # A dashboard request and the polling loop may drain concurrently.
-        # Keep media/start and logout/end observations in FIFO order.
+        # Keep media observations in FIFO order.
         with self.maintenance_lock:
             self._maintain(now)
 
@@ -160,22 +152,18 @@ class MonitoringService:
             return
         while True:
             try:
-                kind, payload, at = self.pending_activity.get_nowait()
+                payload, at = self.pending_activity.get_nowait()
             except queue.Empty:
                 break
-            if kind == "logout":
-                result = self._write(self.store.end_browser, payload, now=at)
-            else:
-                result = self._write(self.store.start, payload, source="hls_request", now=at)
+            result = self._write(self.store.start, payload, source="hls_request", now=at)
             if result is None:
                 self.dropped_events += 1
         self._write(self.store.expire_hls, now=now)
         now = time.time() if now is None else now
         with self.touch_lock:
             self.hls_touches = {key: at for key, at in self.hls_touches.items() if at > now - 60}
-            self.revoked_browsers = {key: at for key, at in self.revoked_browsers.items() if at > now - 12 * 3600}
 
-    def hls_request(self, token, username, address, file_path, now=None):
+    def hls_request(self, browser_id, address, file_path, now=None):
         if not self.enabled:
             return
         path = (self.hls_root / file_path).resolve()
@@ -197,20 +185,20 @@ class MonitoringService:
             if not separator or not sequence.isdigit():
                 return
         app = "live" if folder == "hls" else folder
-        browser = browser_key(token)
+        address = str(ipaddress.ip_address(address))
+        # Browsers with a cookie remain distinguishable behind the same IP.
+        # Cookie-free HLS clients are grouped by IP and stream instead.
+        identity = "browser:" + browser_id if browser_id else "ip:" + address
+        browser = browser_key(identity)
         key = browser + ":" + connection_key("hls_viewer", app, name, "")
         now = time.time() if now is None else now
-        address = str(ipaddress.ip_address(address))
         with self.touch_lock:
-            if browser in self.revoked_browsers:
-                return
             last = self.hls_touches.get(key)
             if last is not None and now - last < 5:
                 return
             self.hls_touches[key] = now
-            self._enqueue("media", {"role": "hls_viewer", "connection_key": key,
-                          "application": app, "stream_name": name, "ip_address": address,
-                          "username": username}, now)
+            self._enqueue({"role": "hls_viewer", "connection_key": key,
+                          "application": app, "stream_name": name, "ip_address": address}, now)
 
     def health(self, now=None):
         now = time.time() if now is None else now

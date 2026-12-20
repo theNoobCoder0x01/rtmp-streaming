@@ -25,7 +25,7 @@ COPY *.html /usr/local/nginx/html/
 COPY public/ /usr/local/nginx/html/public/
 # COPY player.html /usr/local/nginx/html/
 COPY server.py /usr/local/
-COPY viewer_auth.py /usr/local/
+COPY public_viewer.py /usr/local/
 COPY monitoring/ /usr/local/monitoring/
 RUN mkdir -p /var/lib/stream-monitor
 COPY start.sh /start.sh

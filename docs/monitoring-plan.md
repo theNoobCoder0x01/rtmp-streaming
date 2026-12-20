@@ -2,6 +2,11 @@
 
 Branch: `feature/lan-monitoring`, based on `add-password-auth` at `c84e9fe`.
 
+> Historical plan, before viewer authentication was removed. The current
+> implementation uses optional anonymous browser IDs with an IP fallback;
+> dashboard, media and reports are public. Browser sessions end by inactivity,
+> not login revocation. See the current [README](../README.md).
+
 ## Scope and identity
 
 Track three connection roles separately: OBS/RTMP publishers, direct RTMP
